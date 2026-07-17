@@ -11,17 +11,22 @@ modules:
     - key: resolver
       handler: index.handler
 
+
 resources:
   - key: main
     path: src/frontend/index.jsx
 
+
 permissions:
   scopes:
     - read:jira-work
+    - write:jira-work
+
 
 app:
   runtime:
     name: nodejs24.x
     memoryMB: 256
     architecture: arm64
+
   id: ari:cloud:ecosystem::app/c2614d47-c0c5-461f-8aa1-ec705e0ff804

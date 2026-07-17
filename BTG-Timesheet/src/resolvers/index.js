@@ -4,32 +4,74 @@ import api, { route } from '@forge/api';
 const resolver = new Resolver();
 
 resolver.define('getContext', async ({ context }) => {
-  console.log("getContext called");
   return context.extension;
 });
 
 resolver.define('getWorklogs', async ({ context }) => {
-  console.log("getWorklogs called");
-
   const issueId = context.extension.issue.id;
 
   const response = await api
     .asUser()
     .requestJira(route`/rest/api/3/issue/${issueId}/worklog`);
 
-  console.log("Status:", response.status);
-
   if (!response.ok) {
-    const text = await response.text();
-    console.log(text);
-    throw new Error(`Jira API failed: ${response.status}`);
+    throw new Error(`Jira error ${response.status}`);
   }
 
   const data = await response.json();
-
-  console.log("Returned worklogs:", data.worklogs.length);
-
   return data.worklogs;
+});
+
+resolver.define('addWorklog', async ({ payload, context }) => {
+  const issueId = context.extension.issue.id;
+
+  let started;
+  if (payload.started) {
+    started = payload.started;
+  } else if (payload.date) {
+    started = `${payload.date}T${payload.startTime || '09:00'}:00.000+0000`;
+  } else {
+    started = new Date().toISOString();
+  }
+
+  const response = await api
+    .asUser()
+    .requestJira(route`/rest/api/3/issue/${issueId}/worklog`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        timeSpent: payload.timeSpent,
+        started: started,
+        comment: {
+          type: "doc",
+          version: 1,
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                {
+                  type: "text",
+                  text: payload.comment || ""
+                }
+              ]
+            }
+          ]
+        },
+        // Add issue info to comment for tracking
+        ...(payload.issueName && {
+          // We could add additional properties here if needed
+        })
+      })
+    });
+
+  if (!response.ok) {
+    const txt = await response.text();
+    throw new Error(txt);
+  }
+
+  return await response.json();
 });
 
 export const handler = resolver.getDefinitions();

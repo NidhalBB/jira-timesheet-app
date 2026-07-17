@@ -1,39 +1,161 @@
 import React, { useEffect, useState } from "react";
+
 import ForgeReconciler, {
   Box,
   Button,
   Heading,
   Inline,
   Text,
+  Modal,
+  ModalBody,
+  ModalHeader,
+  ModalTitle,
+  ModalFooter,
+  Textfield,
+  TextArea,
+  Select,
+  DatePicker,
+  Checkbox,
 } from "@forge/react";
+
 import { invoke } from "@forge/bridge";
 
 const App = () => {
   const [context, setContext] = useState(null);
   const [worklogs, setWorklogs] = useState([]);
   const [error, setError] = useState("");
+  const [showModal, setShowModal] = useState(false);
+
+  // Form fields
+  const [timeSpent, setTimeSpent] = useState("");
+  const [comment, setComment] = useState("");
+  const [date, setDate] = useState("");
+  const [startTime, setStartTime] = useState("09:22");
+  const [reportWorkFor, setReportWorkFor] = useState("NB");
+  const [repeatWorklog, setRepeatWorklog] = useState(false);
+  const [repeatUntil, setRepeatUntil] = useState("");
+
+  // Get today's date for default
+  const getTodayDate = () => {
+    const today = new Date();
+    const year = today.getFullYear();
+    const month = String(today.getMonth() + 1).padStart(2, '0');
+    const day = String(today.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
+  // Set default date to today
+  useEffect(() => {
+    if (!date) {
+      setDate(getTodayDate());
+    }
+  }, []);
 
   useEffect(() => {
     async function load() {
       try {
         const ctx = await invoke("getContext");
-        console.log(ctx);
         setContext(ctx);
-
         const logs = await invoke("getWorklogs");
-        console.log(logs);
         setWorklogs(logs || []);
       } catch (e) {
         console.error(e);
-        setError(String(e));
+        setError(e.message || String(e));
       }
     }
-
     load();
   }, []);
 
+  function formatDate(date) {
+    return new Intl.DateTimeFormat("en-GB", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(new Date(date));
+  }
+
+  function getComment(comment) {
+    if (!comment?.content) return "No comment";
+    try {
+      return (
+        comment.content
+          .flatMap((block) => block.content || [])
+          .map((item) => item.text)
+          .filter(Boolean)
+          .join(" ") || "No comment"
+      );
+    } catch {
+      return "No comment";
+    }
+  }
+
+  async function saveWorklog() {
+    try {
+      // Format date properly for Jira API
+      const dateObj = new Date(`${date}T${startTime}:00`);
+      const formattedDate = dateObj.toISOString();
+
+      // Prepare worklog data
+      const worklogData = {
+        timeSpent,
+        comment,
+        started: formattedDate,
+        reportWorkFor,
+        issueName: context.issue.key,
+        issueSummary: context.issue.summary,
+      };
+
+      // Add repeat data if enabled
+      if (repeatWorklog) {
+        worklogData.repeat = true;
+        worklogData.repeatUntil = repeatUntil || date;
+      }
+
+      await invoke("addWorklog", worklogData);
+
+      // If repeat is enabled, also log for today
+      if (repeatWorklog) {
+        // Log for today
+        const todayDate = getTodayDate();
+        if (todayDate !== date) {
+          const todayDateObj = new Date(`${todayDate}T${startTime}:00`);
+          const todayFormattedDate = todayDateObj.toISOString();
+          
+          await invoke("addWorklog", {
+            timeSpent,
+            comment,
+            started: todayFormattedDate,
+            reportWorkFor,
+            issueName: context.issue.key,
+            issueSummary: context.issue.summary,
+          });
+        }
+      }
+
+      const logs = await invoke("getWorklogs");
+      setWorklogs(logs || []);
+      setShowModal(false);
+      setTimeSpent("");
+      setComment("");
+      setDate(getTodayDate());
+      setStartTime("09:22");
+      setRepeatWorklog(false);
+      setRepeatUntil("");
+    } catch (e) {
+      console.error(e);
+      setError(e.message || String(e));
+    }
+  }
+
   if (error) {
-    return <Text>Error: {error}</Text>;
+    return (
+      <Box padding="space.300">
+        <Heading size="medium">BTG Timesheet</Heading>
+        <Text>Error: {error}</Text>
+      </Box>
+    );
   }
 
   if (!context) {
@@ -41,21 +163,163 @@ const App = () => {
   }
 
   return (
-    <>
+    <Box padding="space.300">
+      {/* HEADER */}
       <Inline alignBlock="center" spread="space-between">
         <Heading size="medium">BTG Timesheet</Heading>
-
-        <Button appearance="primary">
+        <Button appearance="primary" onClick={() => setShowModal(true)}>
           + Add Worklog
         </Button>
       </Inline>
 
+      {/* ISSUE */}
       <Box paddingBlockStart="space.300">
         <Text>Issue: {context.issue.key}</Text>
         <Text>Project: {context.project.key}</Text>
-        <Text>Worklogs: {worklogs.length}</Text>
       </Box>
-    </>
+
+      {/* WORKLOGS */}
+      <Box paddingBlockStart="space.500">
+        <Heading size="small">Worklogs ({worklogs.length})</Heading>
+        {worklogs.map((log) => (
+          <Box
+            key={log.id}
+            padding="space.300"
+            paddingBlockEnd="space.500"
+          >
+            <Heading size="xsmall">👤 {log.author.displayName}</Heading>
+            <Text>⏱ {log.timeSpent}</Text>
+            <Text>📅 {formatDate(log.started)}</Text>
+            <Text>💬 {getComment(log.comment)}</Text>
+          </Box>
+        ))}
+      </Box>
+
+      {/* CLOCKWORK STYLE MODAL */}
+      {showModal && (
+        <Modal onClose={() => setShowModal(false)}>
+          <ModalHeader>
+            <ModalTitle>Log Work</ModalTitle>
+          </ModalHeader>
+
+          <ModalBody>
+            {/* Issue */}
+            <Box paddingBlockEnd="space.200">
+              <Text weight="bold">Issue *</Text>
+              <Box paddingBlockStart="space.100">
+                <Text>
+                  {context.issue.key} - {context.issue.summary}
+                </Text>
+              </Box>
+            </Box>
+
+            {/* Time Spent */}
+            <Box paddingBlockEnd="space.200">
+              <Text weight="bold">Time Spent</Text>
+              <Box paddingBlockStart="space.100">
+                <Textfield
+                  placeholder="Enter time spent (e.g., 1h 30m)"
+                  value={timeSpent}
+                  onChange={(e) => setTimeSpent(e.target.value)}
+                />
+              </Box>
+            </Box>
+
+            {/* Description */}
+            <Box paddingBlockEnd="space.200">
+              <Inline space="space.100">
+                <Text weight="bold">Description</Text>
+                <Text appearance="subtle">([ ] Rich Text Editor)</Text>
+              </Inline>
+              <Box paddingBlockStart="space.100">
+                <TextArea
+                  placeholder="Add a description..."
+                  value={comment}
+                  onChange={(e) => setComment(e.target.value)}
+                  rows={3}
+                />
+              </Box>
+            </Box>
+
+            {/* Report work for */}
+            <Box paddingBlockEnd="space.200">
+              <Text weight="bold">Report work for *</Text>
+              <Box paddingBlockStart="space.100">
+                <Select
+                  options={[
+                    { label: "NB - Nidhal Ben Brahim", value: "NB" },
+                  ]}
+                  value={reportWorkFor}
+                  onChange={(value) => setReportWorkFor(value)}
+                />
+              </Box>
+              <Text appearance="subtle" size="small" paddingBlockStart="space.050">
+                If permitted you can log work for others. Learn how to enable this feature.
+              </Text>
+            </Box>
+
+            {/* Date */}
+            <Box paddingBlockEnd="space.200">
+              <Text weight="bold">Date *</Text>
+              <Box paddingBlockStart="space.100">
+                <Inline space="space.100">
+                  <Box width="200px">
+                    <DatePicker
+                      label=""
+                      value={date}
+                      onChange={(value) => setDate(value)}
+                      placeholder="YYYY-MM-DD"
+                    />
+                  </Box>
+                  <Textfield
+                    placeholder="HH:mm"
+                    value={startTime}
+                    onChange={(e) => setStartTime(e.target.value)}
+                    width="100px"
+                  />
+                  <Text appearance="subtle" size="small">
+                    Select or start typing.
+                  </Text>
+                </Inline>
+              </Box>
+            </Box>
+
+            {/* More options */}
+            <Box paddingBlockEnd="space.200">
+              <Inline space="space.100">
+                <Checkbox
+                  label="Repeat this worklog"
+                  isChecked={repeatWorklog}
+                  onChange={() => setRepeatWorklog(!repeatWorklog)}
+                />
+                {repeatWorklog && (
+                  <>
+                    <Text>every day until</Text>
+                    <Box width="150px">
+                      <DatePicker
+                        label=""
+                        value={repeatUntil}
+                        onChange={(value) => setRepeatUntil(value)}
+                        placeholder="YYYY-MM-DD"
+                      />
+                    </Box>
+                  </>
+                )}
+              </Inline>
+            </Box>
+          </ModalBody>
+
+          <ModalFooter>
+            <Button appearance="subtle" onClick={() => setShowModal(false)}>
+              Cancel
+            </Button>
+            <Button appearance="primary" onClick={saveWorklog}>
+              Save
+            </Button>
+          </ModalFooter>
+        </Modal>
+      )}
+    </Box>
   );
 };
 
