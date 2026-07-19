@@ -25,14 +25,8 @@ resolver.define('getWorklogs', async ({ context }) => {
 resolver.define('addWorklog', async ({ payload, context }) => {
   const issueId = context.extension.issue.id;
 
-  let started;
-  if (payload.started) {
-    started = payload.started;
-  } else if (payload.date) {
-    started = `${payload.date}T${payload.startTime || '09:00'}:00.000+0000`;
-  } else {
-    started = new Date().toISOString();
-  }
+  // The started date should already be properly formatted from the frontend
+  const started = payload.started || new Date().toISOString();
 
   const response = await api
     .asUser()
@@ -58,11 +52,7 @@ resolver.define('addWorklog', async ({ payload, context }) => {
               ]
             }
           ]
-        },
-        // Add issue info to comment for tracking
-        ...(payload.issueName && {
-          // We could add additional properties here if needed
-        })
+        }
       })
     });
 

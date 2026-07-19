@@ -91,11 +91,43 @@ const App = () => {
     }
   }
 
+  // Helper function to format date for Jira API
+  function formatDateForJira(dateStr, timeStr) {
+    // Create date object with local timezone
+    const dateObj = new Date(`${dateStr}T${timeStr}:00`);
+    
+    // Get timezone offset in minutes and convert to hours
+    const offset = -dateObj.getTimezoneOffset();
+    const offsetHours = String(Math.floor(Math.abs(offset) / 60)).padStart(2, '0');
+    const offsetMinutes = String(Math.abs(offset) % 60).padStart(2, '0');
+    const offsetSign = offset >= 0 ? '+' : '-';
+    
+    // Format: YYYY-MM-DDTHH:mm:ss.SSS+0000
+    const year = dateObj.getFullYear();
+    const month = String(dateObj.getMonth() + 1).padStart(2, '0');
+    const day = String(dateObj.getDate()).padStart(2, '0');
+    const hours = String(dateObj.getHours()).padStart(2, '0');
+    const minutes = String(dateObj.getMinutes()).padStart(2, '0');
+    const seconds = String(dateObj.getSeconds()).padStart(2, '0');
+    const milliseconds = String(dateObj.getMilliseconds()).padStart(3, '0');
+    
+    return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}.${milliseconds}${offsetSign}${offsetHours}${offsetMinutes}`;
+  }
+
   async function saveWorklog() {
     try {
-      // Format date properly for Jira API
-      const dateObj = new Date(`${date}T${startTime}:00`);
-      const formattedDate = dateObj.toISOString();
+      // Validate required fields
+      if (!timeSpent) {
+        setError("Time Spent is required");
+        return;
+      }
+      if (!date) {
+        setError("Date is required");
+        return;
+      }
+
+      // Format date for Jira
+      const formattedDate = formatDateForJira(date, startTime || "09:00");
 
       // Prepare worklog data
       const worklogData = {
@@ -107,29 +139,18 @@ const App = () => {
         issueSummary: context.issue.summary,
       };
 
-      // Add repeat data if enabled
-      if (repeatWorklog) {
-        worklogData.repeat = true;
-        worklogData.repeatUntil = repeatUntil || date;
-      }
-
+      // Log for the selected date
       await invoke("addWorklog", worklogData);
 
-      // If repeat is enabled, also log for today
+      // If repeat is enabled and the selected date is not today, also log for today
       if (repeatWorklog) {
-        // Log for today
         const todayDate = getTodayDate();
         if (todayDate !== date) {
-          const todayDateObj = new Date(`${todayDate}T${startTime}:00`);
-          const todayFormattedDate = todayDateObj.toISOString();
+          const todayFormattedDate = formatDateForJira(todayDate, startTime || "09:00");
           
           await invoke("addWorklog", {
-            timeSpent,
-            comment,
+            ...worklogData,
             started: todayFormattedDate,
-            reportWorkFor,
-            issueName: context.issue.key,
-            issueSummary: context.issue.summary,
           });
         }
       }
@@ -143,6 +164,7 @@ const App = () => {
       setStartTime("09:22");
       setRepeatWorklog(false);
       setRepeatUntil("");
+      setError("");
     } catch (e) {
       console.error(e);
       setError(e.message || String(e));
