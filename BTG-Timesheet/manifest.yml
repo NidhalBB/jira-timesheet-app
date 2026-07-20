@@ -1,27 +1,33 @@
 modules:
   jira:issueActivity:
-    - key: btg-timesheet-hello-world-issue-activity
+    - key: btg-timesheet-issue-activity
       resource: main
       resolver:
         function: resolver
       render: native
-      title: BTG-Timesheet
+      title: BTG Timesheet
+
+  jira:globalPage:
+    - key: btg-timesheet-global-page
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: BTG Timesheet
 
   function:
     - key: resolver
       handler: index.handler
 
-
 resources:
   - key: main
     path: src/frontend/index.jsx
-
 
 permissions:
   scopes:
     - read:jira-work
     - write:jira-work
-
+    - read:jira-user
 
 app:
   runtime:
