@@ -5,6 +5,7 @@ import ForgeReconciler, {
   Button,
   Heading,
   Inline,
+  Stack,
   Text,
   Modal,
   ModalBody,
@@ -16,9 +17,57 @@ import ForgeReconciler, {
   Select,
   DatePicker,
   Checkbox,
+  Label,
+  SectionMessage,
+  Lozenge,
+  User,
+  Popup,
+  Pressable,
+  xcss,
 } from "@forge/react";
 
 import { invoke, view } from "@forge/bridge";
+
+// ---- xcss style definitions (must use design tokens; no arbitrary CSS) ----
+
+const rowStyles = xcss({
+  borderBottomWidth: "border.width",
+  borderBottomStyle: "solid",
+  borderBottomColor: "color.border",
+  paddingBlock: "space.150",
+});
+
+const emptyStateStyles = xcss({
+  backgroundColor: "color.background.neutral",
+  borderRadius: "border.radius",
+  textAlign: "center",
+});
+
+const menuPanelStyles = xcss({
+  backgroundColor: "elevation.surface.overlay",
+  borderRadius: "border.radius",
+  boxShadow: "elevation.shadow.overlay",
+  minWidth: "140px",
+});
+
+const menuItemStyles = xcss({
+  width: "100%",
+  textAlign: "left",
+  borderRadius: "border.radius",
+  ":hover": {
+    backgroundColor: "color.background.neutral.subtle.hovered",
+  },
+});
+
+const menuItemDangerStyles = xcss({
+  width: "100%",
+  textAlign: "left",
+  borderRadius: "border.radius",
+  color: "color.text.danger",
+  ":hover": {
+    backgroundColor: "color.background.neutral.subtle.hovered",
+  },
+});
 
 const App = () => {
   const [context, setContext] = useState(null);
@@ -27,9 +76,12 @@ const App = () => {
   const [showModal, setShowModal] = useState(false);
   const [users, setUsers] = useState([]);
   const [isGlobalPage, setIsGlobalPage] = useState(false);
-  const [selectedIssue, setSelectedIssue] = useState(null);
   const [issues, setIssues] = useState([]);
   const [selectedIssueKey, setSelectedIssueKey] = useState("");
+  const [issueKey, setIssueKey] = useState("");
+  const [openMenuId, setOpenMenuId] = useState(null);
+  const [confirmDeleteLog, setConfirmDeleteLog] = useState(null);
+  const [isLoading, setIsLoading] = useState(false);
 
   // Form fields
   const [timeSpent, setTimeSpent] = useState("");
@@ -41,6 +93,7 @@ const App = () => {
   const [location, setLocation] = useState("Remote");
   const [repeatWorklog, setRepeatWorklog] = useState(false);
   const [repeatUntil, setRepeatUntil] = useState("");
+  const [editingWorklog, setEditingWorklog] = useState(null);
 
   // Get today's date for default
   const getTodayDate = () => {
@@ -69,15 +122,17 @@ const App = () => {
         const ctx = await invoke("getContext");
         setContext(ctx);
 
-        // If global page, get all issues or show issue selector
+        // Get the issue key from context (for issue activity tab)
+        const key = ctx?.issue?.key;
+        setIssueKey(key);
+
+        // If global page, get recent issues
         if (isGlobal) {
-          // You might want to show a list of recent issues or let user search
-          // For now, we'll show a simple issue selector
           const recentIssues = await invoke("getRecentIssues");
           setIssues(recentIssues || []);
         }
 
-        // Load users
+        // Load users with avatar URLs
         const usersList = await invoke("getUsers");
         setUsers(usersList || []);
         if (usersList && usersList.length > 0) {
@@ -85,9 +140,8 @@ const App = () => {
         }
 
         // Load worklogs
-        const logs = await invoke("getWorklogs");
-        setWorklogs(logs || []);
-        
+        await loadWorklogs(key);
+
       } catch (e) {
         console.error(e);
         setError(e.message || String(e));
@@ -96,39 +150,77 @@ const App = () => {
     load();
   }, []);
 
+  // Reload worklogs when selected issue changes (global page)
+  useEffect(() => {
+    if (isGlobalPage && selectedIssueKey) {
+      loadWorklogs(selectedIssueKey);
+    }
+  }, [selectedIssueKey, isGlobalPage]);
+
+  const loadWorklogs = async (key) => {
+    try {
+      const issueKeyToUse = key || issueKey;
+      if (!issueKeyToUse) {
+        setWorklogs([]);
+        return;
+      }
+
+      const logs = await invoke("getWorklogs", { issueKey: issueKeyToUse });
+      setWorklogs(logs || []);
+    } catch (e) {
+      console.error('Error loading worklogs:', e);
+      setError(e.message || String(e));
+    }
+  };
+
   function formatDate(date) {
-    return new Intl.DateTimeFormat("en-GB", {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(new Date(date));
+    const d = new Date(date);
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    const year = d.getFullYear();
+    return `${month}/${day}/${year}`;
   }
 
-  function getComment(comment) {
-    if (!comment?.content) return "No comment";
+  function formatTime(date) {
+    const d = new Date(date);
+    const hours = String(d.getHours()).padStart(2, '0');
+    const minutes = String(d.getMinutes()).padStart(2, '0');
+    return `${hours}:${minutes}`;
+  }
+
+  function getCommentText(comment) {
+    if (!comment?.content) return "";
     try {
       return (
         comment.content
           .flatMap((block) => block.content || [])
           .map((item) => item.text)
           .filter(Boolean)
-          .join(" ") || "No comment"
+          .join(" ") || ""
       );
     } catch {
-      return "No comment";
+      return "";
     }
   }
 
-  // Helper function to format date for Jira API
+  function extractLocation(comment) {
+    const text = getCommentText(comment);
+    const match = text.match(/Location:\s*(Remote|Onsite)/i);
+    return match ? match[1] : null;
+  }
+
+  function cleanComment(comment) {
+    const text = getCommentText(comment);
+    return text.replace(/\s*\|\s*Location:\s*(Remote|Onsite)/i, '').trim();
+  }
+
   function formatDateForJira(dateStr, timeStr) {
     const dateObj = new Date(`${dateStr}T${timeStr}:00`);
     const offset = -dateObj.getTimezoneOffset();
     const offsetHours = String(Math.floor(Math.abs(offset) / 60)).padStart(2, '0');
     const offsetMinutes = String(Math.abs(offset) % 60).padStart(2, '0');
     const offsetSign = offset >= 0 ? '+' : '-';
-    
+
     const year = dateObj.getFullYear();
     const month = String(dateObj.getMonth() + 1).padStart(2, '0');
     const day = String(dateObj.getDate()).padStart(2, '0');
@@ -136,11 +228,10 @@ const App = () => {
     const minutes = String(dateObj.getMinutes()).padStart(2, '0');
     const seconds = String(dateObj.getSeconds()).padStart(2, '0');
     const milliseconds = String(dateObj.getMilliseconds()).padStart(3, '0');
-    
+
     return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}.${milliseconds}${offsetSign}${offsetHours}${offsetMinutes}`;
   }
 
-  // Validate time spent
   const validateTimeSpent = (value) => {
     const timeRegex = /^(\d+[hH]\s*)?(\d+[mM])?$/;
     if (!value) {
@@ -155,6 +246,22 @@ const App = () => {
     return true;
   };
 
+  // Jira's duration parser requires a space between the hour and minute
+  // parts (e.g. "1h 30m"). Without it ("1h30m") the API rejects the
+  // worklog with a 400 "Invalid time duration entered" error, so we
+  // normalize whatever the user typed before it's ever sent to Jira.
+  function normalizeTimeSpent(value) {
+    if (!value) return value;
+    const trimmed = value.trim();
+    const both = trimmed.match(/^(\d+)\s*[hH]\s*(\d+)\s*[mM]$/);
+    if (both) return `${both[1]}h ${both[2]}m`;
+    const hoursOnly = trimmed.match(/^(\d+)\s*[hH]$/);
+    if (hoursOnly) return `${hoursOnly[1]}h`;
+    const minutesOnly = trimmed.match(/^(\d+)\s*[mM]$/);
+    if (minutesOnly) return `${minutesOnly[1]}m`;
+    return trimmed;
+  }
+
   const handleTimeChange = (e) => {
     const value = e.target.value;
     setTimeSpent(value);
@@ -167,6 +274,8 @@ const App = () => {
 
   async function saveWorklog() {
     try {
+      setIsLoading(true);
+
       // Validate required fields
       if (!timeSpent) {
         setTimeError("Time spent is required");
@@ -184,72 +293,127 @@ const App = () => {
         return;
       }
 
-      // For global page, we need to know which issue to log work for
-      const issueKey = isGlobalPage ? selectedIssueKey : context?.issue?.key;
-      if (!issueKey) {
+      const currentIssueKey = isGlobalPage ? selectedIssueKey : issueKey;
+      if (!currentIssueKey) {
         setError("Please select an issue");
         return;
       }
 
-      // Format date for Jira
       const formattedDate = formatDateForJira(date, startTime || "09:00");
-
-      // Find selected user
       const selectedUser = users.find(u => u.accountId === reportWorkFor);
 
-      // Prepare worklog data
+      // Build comment with location if provided
+      let fullComment = comment || "";
+
       const worklogData = {
-        timeSpent,
-        comment: comment || "",
+        timeSpent: normalizeTimeSpent(timeSpent),
+        comment: fullComment,
         started: formattedDate,
         reportWorkFor: reportWorkFor,
         location: location,
-        issueKey: issueKey,
+        issueKey: currentIssueKey,
         userDisplayName: selectedUser ? selectedUser.displayName : "Unknown",
         userAccountId: selectedUser ? selectedUser.accountId : reportWorkFor,
       };
 
-      // Log for the selected date
-      await invoke("addWorklog", worklogData);
+      if (editingWorklog) {
+        // Update existing worklog
+        await invoke("updateWorklog", {
+          ...worklogData,
+          worklogId: editingWorklog.id,
+        });
+      } else {
+        // Add new worklog
+        await invoke("addWorklog", worklogData);
 
-      // If repeat is enabled and the selected date is not today, also log for today
-      if (repeatWorklog) {
-        const todayDate = getTodayDate();
-        if (todayDate !== date) {
-          const todayFormattedDate = formatDateForJira(todayDate, startTime || "09:00");
-          
-          await invoke("addWorklog", {
-            ...worklogData,
-            started: todayFormattedDate,
-          });
+        // If repeat is enabled and the selected date is not today, also log for today
+        if (repeatWorklog) {
+          const todayDate = getTodayDate();
+          if (todayDate !== date) {
+            const todayFormattedDate = formatDateForJira(todayDate, startTime || "09:00");
+
+            await invoke("addWorklog", {
+              ...worklogData,
+              started: todayFormattedDate,
+            });
+          }
         }
       }
 
       // Refresh worklogs
-      const logs = await invoke("getWorklogs");
-      setWorklogs(logs || []);
-      
-      // Reset form
+      await loadWorklogs(currentIssueKey);
+
+      // Reset form and close modal
+      resetForm();
       setShowModal(false);
-      setTimeSpent("");
-      setTimeError("");
-      setComment("");
-      setDate(getTodayDate());
-      setStartTime("09:22");
-      setRepeatWorklog(false);
-      setRepeatUntil("");
       setError("");
     } catch (e) {
       console.error(e);
       setError(e.message || String(e));
+    } finally {
+      setIsLoading(false);
     }
+  }
+
+  async function deleteWorklog(worklogId) {
+    try {
+      setIsLoading(true);
+      const currentIssueKey = isGlobalPage ? selectedIssueKey : issueKey;
+
+      await invoke("deleteWorklog", { worklogId, issueKey: currentIssueKey });
+
+      // Refresh worklogs
+      await loadWorklogs(currentIssueKey);
+    } catch (e) {
+      console.error(e);
+      setError(e.message || String(e));
+    } finally {
+      setIsLoading(false);
+    }
+  }
+
+  function resetForm() {
+    setTimeSpent("");
+    setTimeError("");
+    setComment("");
+    setDate(getTodayDate());
+    setStartTime("09:22");
+    setRepeatWorklog(false);
+    setRepeatUntil("");
+    setEditingWorklog(null);
+  }
+
+  function openEditModal(worklog) {
+    setEditingWorklog(worklog);
+    setTimeSpent(worklog.timeSpent);
+    const cleanCommentText = cleanComment(worklog.comment);
+    setComment(cleanCommentText);
+    const dateObj = new Date(worklog.started);
+    setDate(dateObj.toISOString().split('T')[0]);
+    setStartTime(dateObj.toTimeString().slice(0, 5));
+
+    // Find the user who created this worklog
+    const user = users.find(u => u.displayName === worklog.author.displayName);
+    if (user) {
+      setReportWorkFor(user.accountId);
+    }
+
+    // Extract location from comment
+    const locationExtracted = extractLocation(worklog.comment);
+    if (locationExtracted) {
+      setLocation(locationExtracted);
+    }
+
+    setShowModal(true);
+    setOpenMenuId(null);
   }
 
   if (error) {
     return (
       <Box padding="space.300">
-        <Heading size="medium">BTG Timesheet</Heading>
-        <Text>Error: {error}</Text>
+        <SectionMessage appearance="error" title="Error">
+          <Text>{error}</Text>
+        </SectionMessage>
       </Box>
     );
   }
@@ -258,238 +422,301 @@ const App = () => {
     return <Text>Loading...</Text>;
   }
 
-  // Render different content based on where the app is displayed
-  const renderIssueSelector = () => {
-    if (!isGlobalPage) return null;
-    
-    return (
-      <Box paddingBlockEnd="space.300">
-        <Text weight="bold">Select Issue</Text>
-        <Box paddingBlockStart="space.100">
-          <Select
-            options={[
-              { label: "Select an issue...", value: "" },
-              ...issues.map(issue => ({
-                label: `${issue.key} - ${issue.summary}`,
-                value: issue.key
-              }))
-            ]}
-            value={selectedIssueKey}
-            onChange={(value) => setSelectedIssueKey(value)}
-          />
-        </Box>
-      </Box>
-    );
-  };
+  const issueOptions = issues.map(issue => ({
+    label: `${issue.key} - ${issue.summary}`,
+    value: issue.key
+  }));
+
+  const userOptions = users.map(user => ({
+    label: `${user.displayName} (${user.emailAddress || user.accountId})`,
+    value: user.accountId
+  }));
+
+  const locationOptions = [
+    { label: "Remote", value: "Remote" },
+    { label: "Onsite", value: "Onsite" },
+  ];
 
   return (
-    <Box padding="space.300">
-      {/* HEADER */}
-      <Inline alignBlock="center" spread="space-between">
-        <Heading size="medium">BTG Timesheet</Heading>
-        <Button appearance="primary" onClick={() => setShowModal(true)}>
+    <Box padding={isGlobalPage ? "space.300" : "space.200"}>
+      {/* Header - Title and Add Button on same line */}
+      <Inline spread="space-between" alignBlock="center">
+        <Inline space="space.150" alignBlock="center">
+          <Heading size="medium">BTG Timesheet</Heading>
+        </Inline>
+        <Button
+          appearance="primary"
+          onClick={() => {
+            resetForm();
+            setShowModal(true);
+          }}
+        >
           + Add Worklog
         </Button>
       </Inline>
 
-      {/* Show different content based on where the app is rendered */}
-      {isGlobalPage ? (
-        // Global Page View
-        <Box paddingBlockStart="space.300">
-          <Text>Welcome to BTG Timesheet</Text>
-          <Text appearance="subtle" size="small">
-            Log work for any issue from this page
-          </Text>
-          {renderIssueSelector()}
-        </Box>
-      ) : (
-        // Issue Activity View
-        <Box paddingBlockStart="space.300">
-          <Text>Issue: {context.issue?.key}</Text>
-          <Text>Project: {context.project?.key}</Text>
+      {/* Global Page: Issue Selector */}
+      {isGlobalPage && (
+        <Box paddingBlockStart="space.300" paddingBlockEnd="space.100">
+          <Stack space="space.100">
+            <Text weight="bold">Select Issue</Text>
+            <Select
+              options={issueOptions}
+              value={issueOptions.find(o => o.value === selectedIssueKey) || null}
+              onChange={(option) => setSelectedIssueKey(option ? option.value : "")}
+            />
+          </Stack>
         </Box>
       )}
 
-      {/* WORKLOGS */}
-      <Box paddingBlockStart="space.500">
-        <Heading size="small">
-          Worklogs ({worklogs.length})
-          {isGlobalPage && selectedIssueKey && ` for ${selectedIssueKey}`}
-        </Heading>
+      {/* Worklogs */}
+      <Box paddingBlockStart="space.200">
+        <Inline spread="space-between" alignBlock="center">
+          <Text weight="bold">Worklogs ({worklogs.length})</Text>
+        </Inline>
+
         {worklogs.length === 0 ? (
-          <Text appearance="subtle" paddingBlockStart="space.200">
-            No worklogs found
-          </Text>
+          <Box xcss={emptyStateStyles} padding="space.300" paddingBlockStart="space.200">
+            <Text size="small" color="color.text.subtle">
+              {isGlobalPage && !selectedIssueKey ? 'Select an issue to view worklogs' : 'No worklogs found'}
+            </Text>
+          </Box>
         ) : (
-          worklogs.map((log) => (
-            <Box
-              key={log.id}
-              padding="space.300"
-              paddingBlockEnd="space.500"
-              style={{ borderBottom: '1px solid #e6e6e6' }}
-            >
-              <Heading size="xsmall">👤 {log.author.displayName}</Heading>
-              <Text>⏱ {log.timeSpent}</Text>
-              <Text>📅 {formatDate(log.started)}</Text>
-              <Text>💬 {getComment(log.comment)}</Text>
-            </Box>
-          ))
+          <Stack space="space.0">
+            {worklogs.map((log) => {
+              const locationText = extractLocation(log.comment);
+              const cleanCommentText = cleanComment(log.comment);
+
+              return (
+                <Box key={log.id} xcss={rowStyles}>
+                  <Inline spread="space-between" alignBlock="start">
+                    <Stack space="space.050">
+                      <Inline space="space.100" alignBlock="center" shouldWrap>
+                        <User accountId={log.author.accountId} />
+                        <Text>has logged</Text>
+                        <Text weight="bold">{log.timeSpent}</Text>
+                      </Inline>
+                      {(locationText || cleanCommentText) && (
+                        <Inline space="space.100" alignBlock="center" shouldWrap>
+                          {locationText && (
+                            <Lozenge appearance="new">{locationText.toUpperCase()}</Lozenge>
+                          )}
+                          {cleanCommentText && (
+                            <Text size="small" color="color.text.subtle">{cleanCommentText}</Text>
+                          )}
+                        </Inline>
+                      )}
+                    </Stack>
+
+                    <Inline space="space.150" alignBlock="center">
+                      <Stack space="space.0" alignInline="end">
+                        <Text size="small" color="color.text.subtle">{formatDate(log.started)}</Text>
+                        <Text size="small" color="color.text.subtle">{formatTime(log.started)}</Text>
+                      </Stack>
+
+                      <Popup
+                        isOpen={openMenuId === log.id}
+                        onClose={() => setOpenMenuId(null)}
+                        placement="bottom-end"
+                        content={() => (
+                          <Box xcss={menuPanelStyles} padding="space.050">
+                            <Stack space="space.0">
+                              <Pressable
+                                xcss={menuItemStyles}
+                                padding="space.100"
+                                onClick={() => openEditModal(log)}
+                              >
+                                Edit
+                              </Pressable>
+                              <Pressable
+                                xcss={menuItemDangerStyles}
+                                padding="space.100"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  setConfirmDeleteLog(log);
+                                }}
+                              >
+                                Delete
+                              </Pressable>
+                            </Stack>
+                          </Box>
+                        )}
+                        trigger={() => (
+                          <Button
+                            appearance="subtle"
+                            isSelected={openMenuId === log.id}
+                            onClick={() => setOpenMenuId(openMenuId === log.id ? null : log.id)}
+                          >
+                            •••
+                          </Button>
+                        )}
+                      />
+                    </Inline>
+                  </Inline>
+                </Box>
+              );
+            })}
+          </Stack>
         )}
       </Box>
 
-      {/* CLOCKWORK STYLE MODAL */}
-      {showModal && (
-        <Modal onClose={() => setShowModal(false)}>
+      {/* Delete confirmation */}
+      {confirmDeleteLog && (
+        <Modal onClose={() => setConfirmDeleteLog(null)}>
           <ModalHeader>
-            <ModalTitle>Log Work</ModalTitle>
+            <ModalTitle>Delete worklog?</ModalTitle>
+          </ModalHeader>
+          <ModalBody>
+            <Text>This worklog entry will be permanently deleted. This can&apos;t be undone.</Text>
+          </ModalBody>
+          <ModalFooter>
+            <Button appearance="subtle" onClick={() => setConfirmDeleteLog(null)}>
+              Cancel
+            </Button>
+            <Button
+              appearance="danger"
+              isDisabled={isLoading}
+              onClick={async () => {
+                await deleteWorklog(confirmDeleteLog.id);
+                setConfirmDeleteLog(null);
+              }}
+            >
+              {isLoading ? 'Deleting...' : 'Delete'}
+            </Button>
+          </ModalFooter>
+        </Modal>
+      )}
+
+      {/* Modal */}
+      {showModal && (
+        <Modal onClose={() => {
+          setShowModal(false);
+          resetForm();
+        }}>
+          <ModalHeader>
+            <ModalTitle>{editingWorklog ? 'Edit Worklog' : 'Log Work'}</ModalTitle>
           </ModalHeader>
 
           <ModalBody>
-            {/* Issue - show selector for global page or key for issue page */}
-            <Box paddingBlockEnd="space.200">
-              <Text weight="bold">Issue *</Text>
-              <Box paddingBlockStart="space.100">
+            <Stack space="space.200">
+              {/* Issue */}
+              <Stack space="space.100">
+                <Text weight="bold">Issue *</Text>
                 {isGlobalPage ? (
                   <Select
-                    options={[
-                      { label: "Select an issue...", value: "" },
-                      ...issues.map(issue => ({
-                        label: `${issue.key} - ${issue.summary}`,
-                        value: issue.key
-                      }))
-                    ]}
-                    value={selectedIssueKey}
-                    onChange={(value) => setSelectedIssueKey(value)}
+                    options={issueOptions}
+                    value={issueOptions.find(o => o.value === selectedIssueKey) || null}
+                    onChange={(option) => setSelectedIssueKey(option ? option.value : "")}
                   />
                 ) : (
-                  <Text>{context.issue?.key}</Text>
+                  <Text>{issueKey}</Text>
                 )}
-              </Box>
-            </Box>
+              </Stack>
 
-            {/* Time Spent */}
-            <Box paddingBlockEnd="space.200">
-              <Text weight="bold">Time Spent</Text>
-              <Box paddingBlockStart="space.100">
+              {/* Time Spent */}
+              <Stack space="space.100">
+                <Text weight="bold">Time Spent</Text>
                 <Textfield
                   placeholder="Enter time spent (e.g., 1h 30m)"
                   value={timeSpent}
                   onChange={handleTimeChange}
                 />
                 {timeError && (
-                  <Box paddingBlockStart="space.050">
-                    <Text color="red" size="small">
-                      {timeError}
-                    </Text>
-                  </Box>
+                  <Text color="color.text.danger" size="small">{timeError}</Text>
                 )}
-              </Box>
-            </Box>
+              </Stack>
 
-            {/* Description */}
-            <Box paddingBlockEnd="space.200">
-              <Text weight="bold">Description</Text>
-              <Box paddingBlockStart="space.100">
+              {/* Description */}
+              <Stack space="space.100">
+                <Text weight="bold">Description</Text>
                 <TextArea
                   placeholder="Add a description..."
                   value={comment}
                   onChange={(e) => setComment(e.target.value)}
                   rows={3}
                 />
-              </Box>
-            </Box>
+              </Stack>
 
-            {/* Report work for */}
-            <Box paddingBlockEnd="space.200">
-              <Text weight="bold">Report work for *</Text>
-              <Box paddingBlockStart="space.100">
+              {/* Report work for */}
+              <Stack space="space.100">
+                <Text weight="bold">Report work for *</Text>
                 <Select
-                  options={users.map(user => ({
-                    label: `${user.displayName} (${user.emailAddress || user.accountId})`,
-                    value: user.accountId
-                  }))}
-                  value={reportWorkFor}
-                  onChange={(value) => setReportWorkFor(value)}
+                  options={userOptions}
+                  value={userOptions.find(o => o.value === reportWorkFor) || null}
+                  onChange={(option) => setReportWorkFor(option ? option.value : "")}
                 />
-              </Box>
-              <Text appearance="subtle" size="small" paddingBlockStart="space.050">
-                Select the user who performed the work
-              </Text>
-            </Box>
+                <Text size="small" color="color.text.subtle">
+                  Select the user who performed the work
+                </Text>
+              </Stack>
 
-            {/* Location */}
-            <Box paddingBlockEnd="space.200">
-              <Text weight="bold">Location</Text>
-              <Box paddingBlockStart="space.100">
+              {/* Location */}
+              <Stack space="space.100">
+                <Text weight="bold">Location</Text>
                 <Select
-                  options={[
-                    { label: "Remote", value: "Remote" },
-                    { label: "Onsite", value: "Onsite" },
-                  ]}
-                  value={location}
-                  onChange={(value) => setLocation(value)}
+                  options={locationOptions}
+                  value={locationOptions.find(o => o.value === location) || null}
+                  onChange={(option) => setLocation(option ? option.value : "Remote")}
                 />
-              </Box>
-            </Box>
+              </Stack>
 
-            {/* Date */}
-            <Box paddingBlockEnd="space.200">
-              <Text weight="bold">Date *</Text>
-              <Box paddingBlockStart="space.100">
+              {/* Date */}
+              <Stack space="space.100">
+                <Text weight="bold">Date *</Text>
                 <Inline space="space.100" alignBlock="center">
-                  <Box width="280px">
-                    <DatePicker
-                      label=""
-                      value={date}
-                      onChange={(value) => setDate(value)}
-                      placeholder="YYYY-MM-DD"
-                    />
-                  </Box>
-                  <Box width="100px">
-                    <Textfield
-                      placeholder="HH:mm"
-                      value={startTime}
-                      onChange={(e) => setStartTime(e.target.value)}
-                    />
-                  </Box>
-                  <Text appearance="subtle" size="small">
-                    Select or start typing.
-                  </Text>
+                  <DatePicker
+                    value={date}
+                    onChange={(value) => setDate(value)}
+                    placeholder="YYYY-MM-DD"
+                    shouldShowCalendarButton
+                  />
+                  <Textfield
+                    placeholder="HH:mm"
+                    value={startTime}
+                    onChange={(e) => setStartTime(e.target.value)}
+                    width={100}
+                  />
                 </Inline>
-              </Box>
-            </Box>
+                <Text size="small" color="color.text.subtle">Select or start typing.</Text>
+              </Stack>
 
-            {/* More options */}
-            <Box paddingBlockEnd="space.200">
-              <Inline space="space.100">
+              {/* Repeat */}
+              <Stack space="space.100">
                 <Checkbox
                   label="Repeat this worklog"
                   isChecked={repeatWorklog}
                   onChange={() => setRepeatWorklog(!repeatWorklog)}
                 />
                 {repeatWorklog && (
-                  <>
+                  <Inline space="space.100" alignBlock="center">
                     <Text>every day until</Text>
-                    <Box width="150px">
-                      <DatePicker
-                        label=""
-                        value={repeatUntil}
-                        onChange={(value) => setRepeatUntil(value)}
-                        placeholder="YYYY-MM-DD"
-                      />
-                    </Box>
-                  </>
+                    <DatePicker
+                      value={repeatUntil}
+                      onChange={(value) => setRepeatUntil(value)}
+                      placeholder="YYYY-MM-DD"
+                    />
+                  </Inline>
                 )}
-              </Inline>
-            </Box>
+              </Stack>
+            </Stack>
           </ModalBody>
 
           <ModalFooter>
-            <Button appearance="subtle" onClick={() => setShowModal(false)}>
+            <Button
+              appearance="subtle"
+              onClick={() => {
+                setShowModal(false);
+                resetForm();
+              }}
+            >
               Cancel
             </Button>
-            <Button appearance="primary" onClick={saveWorklog}>
-              Save
+            <Button
+              appearance="primary"
+              onClick={saveWorklog}
+              isDisabled={isLoading}
+            >
+              {isLoading ? 'Saving...' : (editingWorklog ? 'Update' : 'Save')}
             </Button>
           </ModalFooter>
         </Modal>

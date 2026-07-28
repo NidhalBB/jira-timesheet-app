@@ -9,7 +9,6 @@ resolver.define('getContext', async ({ context }) => {
 
 resolver.define('getRecentIssues', async ({ context }) => {
   try {
-    // Get recent issues the user has viewed or worked on
     const response = await api
       .asUser()
       .requestJira(route`/rest/api/3/search?jql=assignee=currentUser() OR reporter=currentUser() ORDER BY updated DESC&maxResults=20`);
@@ -30,23 +29,27 @@ resolver.define('getRecentIssues', async ({ context }) => {
 });
 
 resolver.define('getWorklogs', async ({ context, payload }) => {
-  // If we have a specific issue key in payload, use that
   const issueKey = payload?.issueKey || context.extension.issue?.id;
   
   if (!issueKey) {
     return [];
   }
 
-  const response = await api
-    .asUser()
-    .requestJira(route`/rest/api/3/issue/${issueKey}/worklog`);
+  try {
+    const response = await api
+      .asUser()
+      .requestJira(route`/rest/api/3/issue/${issueKey}/worklog`);
 
-  if (!response.ok) {
-    throw new Error(`Jira error ${response.status}`);
+    if (!response.ok) {
+      throw new Error(`Jira error ${response.status}`);
+    }
+
+    const data = await response.json();
+    return data.worklogs || [];
+  } catch (error) {
+    console.error('Error fetching worklogs:', error);
+    return [];
   }
-
-  const data = await response.json();
-  return data.worklogs;
 });
 
 resolver.define('getUsers', async ({ context }) => {
@@ -78,7 +81,6 @@ resolver.define('getUsers', async ({ context }) => {
 });
 
 resolver.define('addWorklog', async ({ payload, context }) => {
-  // Use issueKey from payload or from context
   const issueKey = payload.issueKey || context.extension.issue?.id;
   
   if (!issueKey) {
@@ -129,6 +131,93 @@ resolver.define('addWorklog', async ({ payload, context }) => {
   }
 
   return await response.json();
+});
+
+resolver.define('updateWorklog', async ({ payload, context }) => {
+  const { worklogId, issueKey, timeSpent, comment, started, location } = payload;
+  
+  if (!worklogId) {
+    throw new Error('Worklog ID is required');
+  }
+
+  if (!issueKey) {
+    throw new Error('Issue Key is required');
+  }
+
+  let fullComment = comment || "";
+  if (location) {
+    fullComment = fullComment ? `${fullComment} | Location: ${location}` : `Location: ${location}`;
+  }
+
+  try {
+    const response = await api
+      .asUser()
+      .requestJira(route`/rest/api/3/issue/${issueKey}/worklog/${worklogId}`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          timeSpent: timeSpent,
+          started: started,
+          comment: {
+            type: "doc",
+            version: 1,
+            content: [
+              {
+                type: "paragraph",
+                content: [
+                  {
+                    type: "text",
+                    text: fullComment
+                  }
+                ]
+              }
+            ]
+          }
+        })
+      });
+
+    if (!response.ok) {
+      const txt = await response.text();
+      throw new Error(`Failed to update worklog: ${response.status} - ${txt}`);
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error('Error updating worklog:', error);
+    throw error;
+  }
+});
+
+resolver.define('deleteWorklog', async ({ payload, context }) => {
+  const { worklogId, issueKey } = payload;
+  
+  if (!worklogId) {
+    throw new Error('Worklog ID is required');
+  }
+
+  if (!issueKey) {
+    throw new Error('Issue Key is required');
+  }
+
+  try {
+    const response = await api
+      .asUser()
+      .requestJira(route`/rest/api/3/issue/${issueKey}/worklog/${worklogId}`, {
+        method: "DELETE"
+      });
+
+    if (!response.ok) {
+      const txt = await response.text();
+      throw new Error(`Failed to delete worklog: ${response.status} - ${txt}`);
+    }
+
+    return { success: true, worklogId };
+  } catch (error) {
+    console.error('Error deleting worklog:', error);
+    throw error;
+  }
 });
 
 export const handler = resolver.getDefinitions();
