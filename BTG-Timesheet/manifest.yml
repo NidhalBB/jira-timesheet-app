@@ -9,30 +9,12 @@ modules:
 
   jira:globalPage:
     - key: btg-timesheet-global-page
+      title: BTG Timesheet
       resource: main
       resolver:
         function: resolver
       render: native
-      title: BTG Timesheet
 
   function:
     - key: resolver
       handler: index.handler
-
-resources:
-  - key: main
-    path: src/frontend/index.jsx
-
-permissions:
-  scopes:
-    - read:jira-work
-    - write:jira-work
-    - read:jira-user
-
-app:
-  runtime:
-    name: nodejs24.x
-    memoryMB: 256
-    architecture: arm64
-
-  id: ari:cloud:ecosystem::app/c2614d47-c0c5-461f-8aa1-ec705e0ff804
